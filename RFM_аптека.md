@@ -103,122 +103,67 @@ SELECT * FROM segmented;
 
 ```sql
 WITH params AS (
-   SELECT
-       (MAX(datetime)::date + INTERVAL '1 day')::date AS analysis_date
-   FROM bonuscheques
-   WHERE card ~ '^[0-9]{13}$'
+    SELECT
+        (MAX(datetime)::date + INTERVAL '1 day')::date AS analysis_date
+    FROM bonuscheques
+    WHERE card ~ '^[0-9]{13}$'
 ),
 client_metrics AS (
-   SELECT
-       b.card,
-       MAX(b.datetime)::date                        AS last_purchase,
-       p.analysis_date - MAX(b.datetime)::date      AS recency_days,
-       COUNT(DISTINCT b.doc_id)                     AS frequency,
-       SUM(b.summ_with_disc)                        AS monetary
-   FROM bonuscheques b
-   CROSS JOIN params p
-   WHERE b.card IS NOT NULL
-     AND b.card ~ '^[0-9]{13}$'
-   GROUP BY b.card, p.analysis_date
+    SELECT
+        b.card,
+        MAX(b.datetime)::date                        AS last_purchase,
+        p.analysis_date - MAX(b.datetime)::date      AS recency_days,
+        COUNT(DISTINCT b.doc_id)                     AS frequency,
+        SUM(b.summ_with_disc)                        AS monetary
+    FROM bonuscheques b
+    CROSS JOIN params p
+    WHERE b.card IS NOT NULL
+      AND b.card ~ '^[0-9]{13}$'
+    GROUP BY b.card, p.analysis_date
 ),
 rfm_scores AS (
-   SELECT
-       *,
-       NTILE(5) OVER (ORDER BY recency_days DESC) AS r,
-           CASE
-           WHEN frequency = 1 THEN 1
-           WHEN frequency = 2 THEN 2
-           WHEN frequency = 3 THEN 3
-           WHEN frequency BETWEEN 4 AND 216 THEN 4
-           ELSE 5
-       END AS f,
-       NTILE(5) OVER (ORDER BY monetary ASC) AS m
-   FROM client_metrics
+    SELECT
+        *,
+        NTILE(5) OVER (ORDER BY recency_days DESC) AS r,
+        CASE
+            WHEN frequency = 1 THEN 1
+            WHEN frequency = 2 THEN 2
+            WHEN frequency = 3 THEN 3
+            WHEN frequency BETWEEN 4 AND 216 THEN 4
+            ELSE 5
+        END AS f,
+        NTILE(5) OVER (ORDER BY monetary ASC) AS m
+    FROM client_metrics
 ),
 segmented AS (
-   SELECT
-       *,
-       CASE
-           WHEN r >= 3 AND f >= 4 AND m >= 3
-               THEN 'Ценные'
-           WHEN m >= 4 AND (r <= 2 OR f <= 3)
-               THEN 'Ценные под риском'
-           WHEN f = 1 AND r >= 4
-               THEN 'Новички'
-           WHEN r >= 4 AND f <= 3 AND m >= 3
-               THEN 'Перспективные'
-           WHEN r <= 2 AND f >= 3
-               THEN 'Требуют внимания'
-           WHEN r <= 2 AND f = 1 AND m <= 2
-               THEN 'Потерянные'
-           ELSE 'Разовые / средние'
-       END AS segment
-   FROM rfm_scores
-)
-SELECT * FROM segmented;
-WITH params AS (
-   SELECT
-       (MAX(datetime)::date + INTERVAL '1 day')::date AS analysis_date
-   FROM bonuscheques
-   WHERE card ~ '^[0-9]{13}$'
-),
-client_metrics AS (
-   SELECT
-       b.card,
-       MAX(b.datetime)::date                        AS last_purchase,
-       p.analysis_date - MAX(b.datetime)::date      AS recency_days,
-       COUNT(DISTINCT b.doc_id)                     AS frequency,
-       SUM(b.summ_with_disc)                        AS monetary
-   FROM bonuscheques b
-   CROSS JOIN params p
-   WHERE b.card IS NOT NULL
-     AND b.card ~ '^[0-9]{13}$'
-   GROUP BY b.card, p.analysis_date
-),
-rfm_scores AS (
-   SELECT
-       *,
-       NTILE(5) OVER (ORDER BY recency_days DESC) AS r,
-       CASE
-           WHEN frequency = 1 THEN 1
-           WHEN frequency = 2 THEN 2
-           WHEN frequency = 3 THEN 3
-           WHEN frequency BETWEEN 4 AND 216 THEN 4
-           ELSE 5
-       END AS f,
-       NTILE(5) OVER (ORDER BY monetary ASC) AS m
-   FROM client_metrics
-),
-segmented AS (
-   SELECT
-       *,
-       CASE
-           WHEN r >= 3 AND f >= 4 AND m >= 3
-               THEN 'Ценные'
-           WHEN m >= 4 AND (r <= 2 OR f <= 3)
-               THEN 'Ценные под риском'
-           WHEN f = 1 AND r >= 4
-               THEN 'Новички'
-           WHEN r >= 4 AND f <= 3 AND m >= 3
-               THEN 'Перспективные'
-           WHEN r <= 2 AND f >= 3
-               THEN 'Требуют внимания'
-           WHEN r <= 2 AND f = 1 AND m <= 2
-               THEN 'Потерянные'
-           ELSE 'Разовые / средние'
-       END AS segment
-   FROM rfm_scores
+    SELECT
+        *,
+        CASE
+            WHEN r >= 3 AND f >= 4 AND m >= 3
+                THEN 'Ценные'
+            WHEN m >= 4 AND (r <= 2 OR f <= 3)
+                THEN 'Ценные под риском'
+            WHEN f = 1 AND r >= 4
+                THEN 'Новички'
+            WHEN r >= 4 AND f <= 3 AND m >= 3
+                THEN 'Перспективные'
+            WHEN r <= 2 AND f >= 3
+                THEN 'Требуют внимания'
+            WHEN r <= 2 AND f = 1 AND m <= 2
+                THEN 'Потерянные'
+            ELSE 'Разовые / средние'
+        END AS segment
+    FROM rfm_scores
 )
 SELECT
-   segment,
-   COUNT(*)                                      AS clients,
-   ROUND(100.0 * COUNT(*) / SUM(COUNT(*)) OVER (), 1) AS pct_clients,
-   ROUND(AVG(recency_days), 1)                   AS avg_recency_days,
-   ROUND(AVG(frequency), 2)                      AS avg_frequency,
-   ROUND(AVG(monetary), 2)                       AS avg_monetary,
-   ROUND(SUM(monetary) / NULLIF(SUM(frequency), 0), 2) AS avg_check,
-   SUM(monetary)                                 AS total_monetary,
-   ROUND(100.0 * SUM(monetary) / SUM(SUM(monetary)) OVER (), 1) AS pct_revenue
+    segment,
+    COUNT(*)                                      AS clients,
+    ROUND(100.0 * COUNT(*) / SUM(COUNT(*)) OVER (), 1) AS pct_clients,
+    ROUND(AVG(recency_days), 1)                   AS avg_recency_days,
+    ROUND(AVG(frequency), 2)                      AS avg_frequency,
+    ROUND(AVG(monetary), 2)                       AS avg_monetary,
+    SUM(monetary)                                 AS total_monetary,
+    ROUND(100.0 * SUM(monetary) / SUM(SUM(monetary)) OVER (), 1) AS pct_revenue
 FROM segmented
 GROUP BY segment
 ORDER BY total_monetary DESC;
