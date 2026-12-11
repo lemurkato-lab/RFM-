@@ -93,7 +93,7 @@ F на равные группы разделить не получилось: �
 
 | Сегмент | Что предложить | Зачем |
 | :---- | :---- | :---- |
-| **Ценные под риском** | хорошую скидку или бонусы на ближайшие 2 недели | вернуть |
+| **Ценные под риском** | хорошую скидку или бонусы на ближайшие 2 недели | вернуть |
 | **Ценные** | благодарность, персональные предложения, ранний доступ к акциям, информация о новых товарах и акциях | удержать |
 | **Перспективные** | повышенные бонусы за следующий визит в течение месяца | чтобы приходили чаще |
 | **Новички** | предложить бонусы на вторую покупку в течение 2–3 недель, рассказать про бонусную систему | чтобы вернулись |
@@ -124,7 +124,63 @@ F на равные группы разделить не получилось: �
 **1\.**       **список клиентов с сегментами**
 
 ```sql
-WITH checks AS (  	SELECT DISTINCT datetime, shop, card, bonus_earned, bonus_spent, summ, summ_with_disc, doc_id 	FROM bonuscheques 	WHERE card ~ '^[0-9]{13}$' ), params AS ( 	SELECT MAX(datetime)::date + 1 AS analysis_date FROM checks ), client_metrics AS ( 	SELECT     	c.card,     	MAX(c.datetime)::date               	AS last_purchase,     	p.analysis_date - MAX(c.datetime)::date AS recency_days,     	COUNT(DISTINCT c.doc_id)            	AS frequency,     	SUM(c.summ_with_disc)               	AS monetary 	FROM checks c     CROSS JOIN params p 	GROUP BY c.card, p.analysis_date ), rfm_scores AS ( 	SELECT     	*,     	CEIL(5 * CUME_DIST() OVER (ORDER BY recency_days DESC))::int AS r,     	CASE         	WHEN frequency = 1 THEN 1         	WHEN frequency = 2 THEN 2         	WHEN frequency = 3 THEN 3         	WHEN frequency <= 7 THEN 4         	ELSE 5     	END AS f,     	CEIL(5 * CUME_DIST() OVER (ORDER BY monetary))::int AS m 	FROM client_metrics ), segmented AS ( 	SELECT     	*,     	CASE         	WHEN r >= 3 AND f >= 4 AND m >= 3 	THEN 'Ценные'         	WHEN r >= 4 AND f = 1             	THEN 'Новички'         	WHEN r <= 2 AND m >= 4            	THEN 'Ценные под риском'         	WHEN r >= 3 AND f >= 4            	THEN 'Частые с небольшой суммой'         	WHEN r >= 3 AND (f >= 2 OR m >= 3)	THEN 'Перспективные'         	WHEN r <= 2 AND f >= 3            	THEN 'Требуют внимания'         	WHEN r <= 2 AND f = 1 AND m <= 2  	THEN 'Потерянные'         	ELSE 'Нерегулярные '     	END AS segment 	FROM rfm_scores ) SELECT * FROM segmented ORDER BY segment, monetary DESC;
+WITH checks AS (  -- только карты из 13 цифр, без повторов строк
+    SELECT DISTINCT datetime, shop, card, bonus_earned, bonus_spent, summ, summ_with_disc, doc_id
+    FROM bonuscheques
+    WHERE card ~ '^[0-9]{13}$'
+),
+params AS (  -- дата анализа
+    SELECT MAX(datetime)::date + 1 AS analysis_date FROM checks
+),
+client_metrics AS (  -- R, F, M по каждому клиенту
+    SELECT
+        c.card,
+        p.analysis_date - MAX(c.datetime)::date AS recency_days,
+        COUNT(DISTINCT c.doc_id)                AS frequency,
+        SUM(c.summ_with_disc)                   AS monetary
+    FROM checks c
+    CROSS JOIN params p
+    GROUP BY c.card, p.analysis_date
+),
+rfm_scores AS (  -- баллы от 1 до 5
+    SELECT
+        *,
+        CEIL(5 * CUME_DIST() OVER (ORDER BY recency_days DESC))::int AS r,
+        CASE
+            WHEN frequency = 1 THEN 1
+            WHEN frequency = 2 THEN 2
+            WHEN frequency = 3 THEN 3
+            WHEN frequency <= 7 THEN 4
+            ELSE 5
+        END AS f,
+        CEIL(5 * CUME_DIST() OVER (ORDER BY monetary))::int AS m
+    FROM client_metrics
+),
+segmented AS (  -- сегменты
+    SELECT
+        *,
+        CASE
+            WHEN r >= 3 AND f >= 4 AND m >= 3     THEN 'Ценные'
+            WHEN r >= 4 AND f = 1                 THEN 'Новички'
+            WHEN r <= 2 AND m >= 4                THEN 'Ценные под риском'
+            WHEN r >= 3 AND f >= 4                THEN 'Частые с небольшой суммой'
+            WHEN r >= 3 AND (f >= 2 OR m >= 3)    THEN 'Перспективные'
+            WHEN r <= 2 AND f >= 3                THEN 'Требуют внимания'
+            WHEN r <= 2 AND f = 1 AND m <= 2      THEN 'Потерянные'
+            ELSE 'Нерегулярные'
+        END AS segment
+    FROM rfm_scores
+)
+SELECT segment,
+       COUNT(*) AS clients,
+       ROUND(100.0 * COUNT(*) / SUM(COUNT(*)) OVER (), 1) AS clients_pct,
+       ROUND(100.0 * SUM(monetary) / SUM(SUM(monetary)) OVER (), 1) AS revenue_pct,
+       ROUND(AVG(recency_days)) AS avg_recency,
+       ROUND(AVG(frequency), 1) AS avg_frequency,
+       ROUND(AVG(monetary)) AS avg_monetary
+FROM segmented
+GROUP BY segment
+ORDER BY revenue_pct DESC;
 ```
 
    
